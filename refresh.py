@@ -43,6 +43,8 @@ def image_for(x):
 
 # Direct publisher feeds: candidate endpoints, failures isolated per feed.
 DIRECT=[
+ ('E-sport','Dot Esports','en','https://dotesports.com/feed'),
+ ('E-sport','Esports Insider','en','https://esportsinsider.com/feed'),
  ('Monde','BBC','en','https://feeds.bbci.co.uk/news/world/rss.xml'),
  ('France','France 24','fr','https://www.france24.com/fr/france/rss'),
  ('Monde','France 24','fr','https://www.france24.com/fr/rss'),
@@ -68,7 +70,7 @@ def direct_fetch(spec):
  except Exception as e: print('Flux direct indisponible',source,str(e),flush=True)
  return out
 
-queries=json.loads(pathlib.Path('queries.json').read_text()); path=pathlib.Path('news.json')
+queries=json.loads(pathlib.Path('queries.json').read_text()); path=pathlib.Path('news.json'); queries.setdefault('E-sport','esport OR esports OR "League of Legends Worlds" OR "Valorant Champions" OR "Counter-Strike tournament" OR "Call of Duty League"')
 try: old=json.loads(path.read_text())['articles']
 except (OSError,ValueError,KeyError): old=[]
 def fetch(pair):
