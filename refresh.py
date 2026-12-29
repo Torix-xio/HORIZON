@@ -1,5 +1,29 @@
-import json, urllib.request, urllib.parse, xml.etree.ElementTree as ET, datetime, concurrent.futures, pathlib, html, re
+import ipaddress, socket, json, urllib.request, urllib.parse, xml.etree.ElementTree as ET, datetime, concurrent.futures, pathlib, html, re
 from html.parser import HTMLParser
+class PageImage(HTMLParser):
+ def __init__(self): super().__init__(); self.url=''
+ def handle_starttag(self,tag,attrs):
+  a=dict(attrs)
+  if tag=='meta' and (a.get('property') or a.get('name')) in ('og:image','og:image:secure_url','twitter:image') and not self.url: self.url=a.get('content','')
+def public_url(url):
+ u=urllib.parse.urlsplit(url)
+ if u.scheme!='https' or not u.hostname or u.username or u.password or u.port not in (None,443): raise ValueError('URL non autorisée')
+ if not all(ipaddress.ip_address(a[4][0]).is_global for a in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)): raise ValueError('Adresse non publique')
+ return url
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+ def redirect_request(self,req,fp,code,msg,headers,newurl):
+  return super().redirect_request(req,fp,code,msg,headers,public_url(newurl))
+def page_image(x):
+ try:
+  url=public_url(x.get('publisher_link') or x['link'])
+  with urllib.request.build_opener(SafeRedirect()).open(urllib.request.Request(url,headers={'User-Agent':'Horizon RSS reader/1.4.1'}),timeout=7) as r:
+   final=r.geturl()
+   if urllib.parse.urlsplit(final).hostname in ('news.google.com','consent.google.com'): return ''
+   if 'html' not in r.headers.get('Content-Type',''): return ''
+   parser=PageImage(); parser.feed(r.read(400000).decode('utf-8','replace'))
+   if parser.url: return public_url(urllib.parse.urljoin(final,parser.url))
+ except Exception: pass
+ return ''
 class Images(HTMLParser):
  def __init__(self): super().__init__(); self.url=''
  def handle_starttag(self, tag, attrs):
@@ -25,12 +49,17 @@ def fetch(pair):
    with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Horizon RSS reader/1.3'}),timeout=25) as r: root=ET.fromstring(r.read(3000000))
    for x in root.findall('./channel/item'):
     link=x.findtext('link',''); title=x.findtext('title','')
-    if link.startswith('https://') and title: out.append(dict(title=title,link=link,date=x.findtext('pubDate',''),source=x.findtext('source','Google Actualités'),desc='',lang=lang,topic=name,image=image_for(x)))
+    if link.startswith('https://') and title: out.append(dict(title=title,link=link,date=x.findtext('pubDate',''),source=x.findtext('source','Google Actualités'),desc='',lang=lang,topic=name,image=image_for(x),publisher_link=next((a.text for a in x if a.tag.split('}')[-1]=='origLink' and a.text),'')))
   except Exception as e: print(name,lang,str(e),flush=True)
  return out
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool: fresh=[x for batch in pool.map(fetch,queries.items()) for x in batch]
 if not fresh: raise SystemExit('Aucun flux récupéré : ancien catalogue conservé')
-merged={(x['topic'],x['link']):x for x in old if x.get('topic') in queries}; merged.update({(x['topic'],x['link']):x for x in fresh})
+merged={(x['topic'],x['link']):x for x in old if x.get('topic') in queries}; 
+for x in fresh:
+ key=(x['topic'],x['link']); prev=merged.get(key,{})
+ for field in ('image','title_fr','image_checked'):
+  if not x.get(field) and prev.get(field): x[field]=prev[field]
+ merged[key]=x
 from email.utils import parsedate_to_datetime
 def stamp(x):
  try:return parsedate_to_datetime(x['date']).timestamp()
@@ -46,11 +75,19 @@ def translate(title):
   return ''.join(part[0] for part in data[0] if part and part[0])
  except Exception as e: print('Traduction indisponible:',str(e),flush=True); return ''
 # Prioritize newest titles, including French-edition titles which may be foreign.
-needed=list(dict.fromkeys(x['title'] for x in articles if x['title'] not in translations))[:100]
+needed=list(dict.fromkeys(x['title'] for x in sorted(articles,key=lambda x:(x.get('lang')!='en',stamp(x))) if x['title'] not in translations))[:150]
 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
  for title,result in zip(needed,pool.map(translate,needed)):
   if result: translations[title]=result
 for x in articles:
  if x['title'] in translations: x['title_fr']=translations[x['title']]
+# Rotate attempts across the catalogue; retry unsuccessful images after 48 hours.
+now=datetime.datetime.now(datetime.timezone.utc).timestamp()
+image_jobs=[x for x in articles if not x.get('image') and now-x.get('image_checked',0)>172800][:60]
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+ for x,result in zip(image_jobs,pool.map(page_image,image_jobs)):
+  x['image_checked']=now
+  if result: x['image']=result
+print('Images disponibles:',sum(bool(x.get('image')) for x in articles),'Titres traités:',sum(bool(x.get('title_fr')) for x in articles))
 path.write_text(json.dumps({'updated':datetime.datetime.now(datetime.timezone.utc).isoformat(),'articles':articles},ensure_ascii=False),encoding='utf-8')
 print(len(fresh),'received;',len(articles),'stored')
