@@ -1,0 +1,44 @@
+name: Actualiser Horizon
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+  push:
+    branches: [main]
+    paths: [refresh.py, classify_horizon.py, prepare_horizon.py, queries.json, index.html, sw.js, manifest.json, .github/workflows/news.yml]
+permissions:
+  contents: write
+concurrency:
+  group: horizon-news
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 refresh.py
+      - name: Publier le catalogue
+        run: |
+          git config user.name 'horizon-bot'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add news.json
+          git diff --cached --quiet || git commit -m 'Actualiser les actualites'
+          git pull --rebase origin main
+          git push origin main
+      - run: python3 prepare_horizon.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+  deploy:
+    needs: refresh
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deployer Horizon
+        id: deployment
+        uses: actions/deploy-pages@v4
