@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 refresh.py
+      - run: python3 prepare_horizon.py
       - name: Publier le catalogue
         run: |
           git config user.name 'horizon-bot'
