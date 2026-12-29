@@ -55,8 +55,8 @@ DIRECT=[
  ('Technologie','Numerama','fr','https://www.numerama.com/feed/'),
  ('Technologie','Frandroid','fr','https://www.frandroid.com/feed'),
  ('Jeux vidéo','IGN','en','https://feeds.feedburner.com/ign/all'),
- ('Positif','Positive News','en','https://www.positive.news/feed/'),
- ('Positif','Good News Network','en','https://www.goodnewsnetwork.org/feed/')]
+ ('Actus positives','Positive News','en','https://www.positive.news/feed/'),
+ ('Actus positives','Good News Network','en','https://www.goodnewsnetwork.org/feed/')]
 def direct_fetch(spec):
  topic,source,lang,url=spec; out=[]
  try:
@@ -79,12 +79,12 @@ def fetch(pair):
   try:
    url='https://news.google.com/rss/search?'+urllib.parse.urlencode({'q':q,'hl':lang,'gl':geo,'ceid':geo+':'+lang})
    with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Horizon RSS reader/1.3'}),timeout=25) as r: root=ET.fromstring(r.read(3000000))
-   for x in root.findall('./channel/item'):
+   for x in root.findall('./channel/item')[:35]:
     link=x.findtext('link',''); title=x.findtext('title','')
     if link.startswith('https://') and title: out.append(dict(title=title,link=link,date=x.findtext('pubDate',''),source=x.findtext('source','Google Actualités'),desc='',lang=lang,topic=name,image=image_for(x),publisher_link=next((a.text for a in x if a.tag.split('}')[-1]=='origLink' and a.text),'')))
   except Exception as e: print(name,lang,str(e),flush=True)
  return out
-with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool: fresh=[x for batch in pool.map(fetch,queries.items()) for x in batch]
+with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: fresh=[x for batch in pool.map(fetch,queries.items()) for x in batch]
 with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: fresh.extend(x for batch in pool.map(direct_fetch,DIRECT) for x in batch)
 if not fresh: raise SystemExit('Aucun flux récupéré : ancien catalogue conservé')
 merged={(x['topic'],x['link']):x for x in old if x.get('topic') in queries or x.get('direct')}; 
@@ -107,9 +107,15 @@ def translate(title):
   url='https://translate.googleapis.com/translate_a/single?'+urllib.parse.urlencode({'client':'gtx','sl':'auto','tl':'fr','dt':'t','q':title})
   with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=8) as r: data=json.load(r)
   return ''.join(part[0] for part in data[0] if part and part[0])
- except Exception as e: print('Traduction indisponible:',str(e),flush=True); return ''
+ except Exception as e:
+  try:
+   url='https://api.mymemory.translated.net/get?'+urllib.parse.urlencode({'q':title,'langpair':'en|fr'})
+   with urllib.request.urlopen(url,timeout=6) as r: data=json.load(r)
+   if int(data.get('responseStatus',0))==200: return data['responseData']['translatedText']
+  except Exception: pass
+  return ''
 # Prioritize newest titles, including French-edition titles which may be foreign.
-needed=list(dict.fromkeys(x['title'] for x in sorted(articles,key=lambda x:(x.get('lang')!='en',stamp(x))) if x['title'] not in translations))[:150]
+needed=list(dict.fromkeys(x['title'] for x in sorted(articles,key=lambda x:(not bool(x.get('image')),-stamp(x))) if x.get('lang')=='en' and x['title'] not in translations))[:150]
 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
  for title,result in zip(needed,pool.map(translate,needed)):
   if result: translations[title]=result
@@ -124,5 +130,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
   if result: x['image']=result
   else: print('Image absente:',x['source'],x['link'],flush=True)
 print('Images disponibles:',sum(bool(x.get('image')) for x in articles),'Titres traités:',sum(bool(x.get('title_fr')) for x in articles))
+from classify_horizon import classify
+articles=classify(articles)
 path.write_text(json.dumps({'updated':datetime.datetime.now(datetime.timezone.utc).isoformat(),'articles':articles},ensure_ascii=False),encoding='utf-8')
 print(len(fresh),'received;',len(articles),'stored')

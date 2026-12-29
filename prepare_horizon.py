@@ -15,7 +15,7 @@ def main():
     p=Path('index.html'); html=p.read_text(encoding='utf-8')
     data=json.loads(Path('news.json').read_text(encoding='utf-8'))
     cats={'Monde','France','Espace','Sciences','Technologie','Jeux vidéo','E-sport','Positif'}
-    articles=[a for a in data['articles'] if a.get('topic') in cats and a.get('topic')=='Positif']
+    articles=[a for a in data['articles'] if a.get('positive') or a.get('topic') in ('Positif','Actus positives')]
     articles.sort(key=lambda a:(bool(a.get('image')),stamp(a)),reverse=True)
     url=articles[0].get('image','') if articles else ''
     if urlsplit(url).scheme!='https': url=''
