@@ -36,7 +36,37 @@ def image_for(x):
   if child.tag.split('}')[-1] in ('thumbnail','content','enclosure'):
    u=child.get('url',''); typ=child.get('type',''); medium=child.get('medium','')
    if u.startswith('https://') and (child.tag.endswith('thumbnail') or typ.startswith('image/') or medium=='image'): return u
- parser=Images(); parser.feed(x.findtext('description','')); return parser.url
+ parser=Images()
+ for child in x:
+  if child.tag.split('}')[-1] in ('description','encoded','summary'): parser.feed(child.text or '')
+ return parser.url
+
+# Direct publisher feeds: candidate endpoints, failures isolated per feed.
+DIRECT=[
+ ('Monde','BBC','en','https://feeds.bbci.co.uk/news/world/rss.xml'),
+ ('France','France 24','fr','https://www.france24.com/fr/france/rss'),
+ ('Monde','France 24','fr','https://www.france24.com/fr/rss'),
+ ('Espace','NASA','en','https://www.nasa.gov/news-release/feed/'),
+ ('Espace','Space.com','en','https://www.space.com/feeds/all'),
+ ('Espace','SpaceNews','en','https://spacenews.com/feed/'),
+ ('Sciences','ScienceDaily','en','https://www.sciencedaily.com/rss/all.xml'),
+ ('Technologie','Numerama','fr','https://www.numerama.com/feed/'),
+ ('Technologie','Frandroid','fr','https://www.frandroid.com/feed'),
+ ('Jeux vidéo','IGN','en','https://feeds.feedburner.com/ign/all'),
+ ('Positif','Positive News','en','https://www.positive.news/feed/'),
+ ('Positif','Good News Network','en','https://www.goodnewsnetwork.org/feed/')]
+def direct_fetch(spec):
+ topic,source,lang,url=spec; out=[]
+ try:
+  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 Horizon RSS reader'}),timeout=20) as r: root=ET.fromstring(r.read(5000000))
+  for x in root.findall('./channel/item')[:60]:
+   link=x.findtext('link','').strip(); title=html.unescape(x.findtext('title','')).strip()
+   if not link.startswith('https://') or not title: continue
+   img=image_for(x)
+   out.append(dict(title=title,link=link,date=x.findtext('pubDate',''),source=source,desc='',lang=lang,topic=topic,image=img,publisher_link=link,direct=True))
+  print('Flux direct',source,len(out),'articles',sum(bool(x['image']) for x in out),'images RSS',flush=True)
+ except Exception as e: print('Flux direct indisponible',source,str(e),flush=True)
+ return out
 
 queries=json.loads(pathlib.Path('queries.json').read_text()); path=pathlib.Path('news.json')
 try: old=json.loads(path.read_text())['articles']
@@ -53,8 +83,9 @@ def fetch(pair):
   except Exception as e: print(name,lang,str(e),flush=True)
  return out
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool: fresh=[x for batch in pool.map(fetch,queries.items()) for x in batch]
+with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: fresh.extend(x for batch in pool.map(direct_fetch,DIRECT) for x in batch)
 if not fresh: raise SystemExit('Aucun flux récupéré : ancien catalogue conservé')
-merged={(x['topic'],x['link']):x for x in old if x.get('topic') in queries}; 
+merged={(x['topic'],x['link']):x for x in old if x.get('topic') in queries or x.get('direct')}; 
 for x in fresh:
  key=(x['topic'],x['link']); prev=merged.get(key,{})
  for field in ('image','title_fr','image_checked'):
@@ -65,7 +96,8 @@ def stamp(x):
  try:return parsedate_to_datetime(x['date']).timestamp()
  except Exception:return 0
 cutoff=datetime.datetime.now(datetime.timezone.utc).timestamp()-14*86400
-articles=sorted((x for x in merged.values() if stamp(x)>=cutoff),key=stamp,reverse=True)[:2500]
+articles=sorted((x for x in merged.values() if stamp(x)>=cutoff),key=lambda x:(bool(x.get('direct')),stamp(x)),reverse=True)[:2500]
+articles.sort(key=stamp,reverse=True)
 # Free, unofficial translation endpoint; cache successful translations and bound requests.
 translations={x['title']:x['title_fr'] for x in old if x.get('title_fr')}
 def translate(title):
@@ -83,11 +115,12 @@ for x in articles:
  if x['title'] in translations: x['title_fr']=translations[x['title']]
 # Rotate attempts across the catalogue; retry unsuccessful images after 48 hours.
 now=datetime.datetime.now(datetime.timezone.utc).timestamp()
-image_jobs=[x for x in articles if not x.get('image') and now-x.get('image_checked',0)>172800][:60]
+image_jobs=[x for x in articles if x.get('direct') and not x.get('image') and now-x.get('image_checked',0)>172800][:120]
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
  for x,result in zip(image_jobs,pool.map(page_image,image_jobs)):
   x['image_checked']=now
   if result: x['image']=result
+  else: print('Image absente:',x['source'],x['link'],flush=True)
 print('Images disponibles:',sum(bool(x.get('image')) for x in articles),'Titres traités:',sum(bool(x.get('title_fr')) for x in articles))
 path.write_text(json.dumps({'updated':datetime.datetime.now(datetime.timezone.utc).isoformat(),'articles':articles},ensure_ascii=False),encoding='utf-8')
 print(len(fresh),'received;',len(articles),'stored')
